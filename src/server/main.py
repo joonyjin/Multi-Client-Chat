@@ -7,6 +7,7 @@ Command:
   /w <name> <message>   private chat
   /quit               close
 """
+
 import argparse
 import asyncio
 import logging
@@ -37,15 +38,13 @@ class ChatServer:
         targets = [w for n, w in self.clients.items() if n != exclude]
         await asyncio.gather(*(self.send(w, text) for w in targets))
 
-    async def handle(self, reader: asyncio.StreamReader,
-                     writer: asyncio.StreamWriter) -> None:
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         addr = writer.get_extra_info("peername")
         nick = self._new_nick()
         self.clients[nick] = writer
         log.info("login: %s (%s)", nick, addr)
 
-        await self.send(writer, f"[server] Welcome your nickname: {nick} "
-                                f"(/nick, /list, /w, /quit)")
+        await self.send(writer, f"[server] Welcome your nickname: {nick} (/nick, /list, /w, /quit)")
         await self.broadcast(f"[server] {nick} has joined the chat.", exclude=nick)
 
         try:
@@ -81,8 +80,7 @@ class ChatServer:
             log.info("Closed connection: %s (%s)", nick, addr)
             await self.broadcast(f"[server] {nick} has left the chat.")
 
-    async def command(self, nick: str, writer: asyncio.StreamWriter,
-                      line: str) -> tuple[str, bool]:
+    async def command(self, nick: str, writer: asyncio.StreamWriter, line: str) -> tuple[str, bool]:
         """Process commands."""
         cmd, _, rest = line.partition(" ")
         rest = rest.strip()
@@ -131,12 +129,10 @@ async def main() -> None:
     parser.add_argument("--port", type=int, default=9000)
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     chat = ChatServer()
-    server = await asyncio.start_server(chat.handle, args.host, args.port,
-                                        limit=MAX_LINE)
+    server = await asyncio.start_server(chat.handle, args.host, args.port, limit=MAX_LINE)
     addrs = ", ".join(str(s.getsockname()) for s in server.sockets)
     log.info("Server starts: %s", addrs)
 
@@ -149,4 +145,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         log.info("server closed")
-

@@ -47,8 +47,7 @@ async def main() -> None:
     recv_task = asyncio.create_task(receive(reader))
     send_task = asyncio.create_task(send(writer))
 
-    done, pending = await asyncio.wait({recv_task, send_task},
-                                       return_when=asyncio.FIRST_COMPLETED)
+    done, pending = await asyncio.wait({recv_task, send_task}, return_when=asyncio.FIRST_COMPLETED)
     for t in pending:
         t.cancel()
     writer.close()
@@ -63,4 +62,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\nEnded")
-
