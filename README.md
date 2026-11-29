@@ -1,27 +1,14 @@
 
-Multi-Client Chat System
+# chat-system
 
-Tech Stack: Python · Linux · TCP Socket · Pytest · Jira · GitHub
+TCP-based multi-client chat server (Python, asyncio).
 
-Project Purpose
+## Development
 
-To develop a TCP-based chat system enabling real-time communication between a Linux server and multiple terminal clients, while conducting comprehensive functional, integration, performance, and stability testing.
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -e ".[dev]"
+    pytest
+    ruff check .
 
-Environment & Tools
-
-• Programming Language: Python
-• Server Environment: Linux
-• Client: Terminal (CLI)
-• Communication Protocol: TCP Socket
-• Testing Framework: Pytest
-• Project Management: Jira
-
-Final Objectives
-
-• Build a Linux-based chat server
-• Support concurrent connections from multiple clients
-• Implement message transmission and connection management
-• Establish an automated testing environment
-• Manage defect reporting and bug-fix histories
-• Conduct performance testing and write the final QA report
-
+See docs/ for the protocol specification and design decisions.
