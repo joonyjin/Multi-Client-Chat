@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from client.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode
+from common.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode
 
 
 def line(obj) -> bytes:
