@@ -101,3 +101,122 @@ async def test_abnormal_disconnect_does_not_affect_others(server, connect):
     writer_b.write(encode({"type": "dance"}))
     await writer_b.drain()
     assert (await read_json(reader_b))["code"] == "UNKNOWN_TYPE"
+
+async def request(reader, writer, message):
+    writer.write(encode(message))
+    await writer.drain()
+    return await read_json(reader)
+
+
+async def login(reader, writer, nick):
+    reply = await request(reader, writer, {"type": "login", "nick": nick})
+    assert reply == {"type": "ok", "ref": "login"}
+
+
+async def join(reader, writer, room):
+    reply = await request(reader, writer, {"type": "join", "room": room})
+    assert reply == {"type": "ok", "ref": "join"}
+
+
+# --- login (FR-1) ---
+
+
+async def test_login_success(server, connect):
+    reader, writer = await connect()
+    await login(reader, writer, "alice")
+
+
+async def test_nick_must_be_unique(server, connect):
+    reader_a, writer_a = await connect()
+    reader_b, writer_b = await connect()
+    await login(reader_a, writer_a, "alice")
+
+    reply = await request(reader_b, writer_b, {"type": "login", "nick": "alice"})
+    assert reply["code"] == "NICK_TAKEN"
+
+    await login(reader_b, writer_b, "bob")  # the connection stays usable
+
+
+async def test_login_twice_is_rejected(server, connect):
+    reader, writer = await connect()
+    await login(reader, writer, "alice")
+    reply = await request(reader, writer, {"type": "login", "nick": "bob"})
+    assert reply["code"] == "ALREADY_LOGGED_IN"
+
+
+async def test_nick_is_released_on_disconnect(server, connect):
+    reader_a, writer_a = await connect()
+    await login(reader_a, writer_a, "alice")
+    writer_a.close()
+    await wait_until(lambda: server.connection_count == 0)
+
+    reader_b, writer_b = await connect()
+    await login(reader_b, writer_b, "alice")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"type": "join", "room": "general"},
+        {"type": "leave", "room": "general"},
+        {"type": "msg", "room": "general", "text": "hi"},
+    ],
+)
+async def test_requires_login(server, connect, message):
+    reader, writer = await connect()
+    reply = await request(reader, writer, message)
+    assert reply["code"] == "NOT_LOGGED_IN"
+
+
+# --- rooms (FR-2) ---
+
+
+async def test_join_and_leave(server, connect):
+    reader, writer = await connect()
+    await login(reader, writer, "alice")
+
+    await join(reader, writer, "general")
+    assert server.room_members("general") == {"alice"}
+
+    reply = await request(reader, writer, {"type": "leave", "room": "general"})
+    assert reply == {"type": "ok", "ref": "leave"}
+    assert server.room_count == 0  # an empty room is removed
+
+
+async def test_join_same_room_twice_is_rejected(server, connect):
+    reader, writer = await connect()
+    await login(reader, writer, "alice")
+    await join(reader, writer, "general")
+    reply = await request(reader, writer, {"type": "join", "room": "general"})
+    assert reply["code"] == "ALREADY_IN_ROOM"
+
+
+async def test_leave_room_not_joined_is_rejected(server, connect):
+    reader, writer = await connect()
+    await login(reader, writer, "alice")
+    reply = await request(reader, writer, {"type": "leave", "room": "general"})
+    assert reply["code"] == "NOT_IN_ROOM"
+
+
+async def test_client_can_be_in_multiple_rooms(server, connect):
+    reader, writer = await connect()
+    await login(reader, writer, "alice")
+    await join(reader, writer, "room-a")
+    await join(reader, writer, "room-b")
+    assert server.room_members("room-a") == {"alice"}
+    assert server.room_members("room-b") == {"alice"}
+
+
+async def test_disconnect_removes_client_from_all_rooms(server, connect):
+    reader_a, writer_a = await connect()
+    reader_b, writer_b = await connect()
+    await login(reader_a, writer_a, "alice")
+    await login(reader_b, writer_b, "bob")
+    await join(reader_a, writer_a, "general")
+    await join(reader_a, writer_a, "other")
+    await join(reader_b, writer_b, "general")
+    assert server.room_members("general") == {"alice", "bob"}
+
+    writer_a.close()
+    await wait_until(lambda: server.room_members("general") == {"bob"})
+    assert server.room_members("other") == set()
