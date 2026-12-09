@@ -2,11 +2,15 @@
 
 import asyncio
 import logging
+import time
 
 from common.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode
 from server.session import Session
 
 logger = logging.getLogger(__name__)
+
+# A client with more unsent data than this cannot keep up and is disconnected.
+MAX_WRITE_BUFFER = 256 * 1024
 
 
 class ChatServer:
@@ -25,6 +29,9 @@ class ChatServer:
     @property
     def room_count(self) -> int:
         return len(self._rooms)
+
+    def room_members(self, room: str) -> set[str]:
+        return {s.nick for s in self._rooms.get(room, set()) if s.nick is not None}
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(
@@ -69,7 +76,7 @@ class ChatServer:
                 if message["type"] == "quit":
                     break
                 # login, join, leave, msg are handled in later stories (MCS-4, MCS-3)
-                await self._dispatch(session, message)
+                self._dispatch(session, message)
         except ConnectionError:
             logger.info("connection lost: %s", peer)
         finally:
@@ -81,46 +88,71 @@ class ChatServer:
                 pass
             logger.info("disconnected: %s", peer)
 
-    async def _dispatch(self, session: Session, message: dict) -> None:
+    # --- message handlers (no await inside, so state changes cannot interleave) ---
+
+    def _dispatch(self, session: Session, message: dict) -> None:
         msg_type = message["type"]
         if msg_type == "login":
-            await self._handle_login(session, message)
+            self._handle_login(session, message)
         elif session.nick is None:
-            await self._send_error(session, "NOT_LOGGED_IN", "login first")
+            self._send_error(session, "NOT_LOGGED_IN", "login first")
         elif msg_type == "join":
-            await self._handle_join(session, message)
+            self._handle_join(session, message)
         elif msg_type == "leave":
-            await self._handle_leave(session, message)
-        # "msg" is handled in MCS-3 (broadcast)
+            self._handle_leave(session, message)
+        elif msg_type == "msg":
+            self._handle_msg(session, message)
 
-    async def _handle_login(self, session: Session, message: dict) -> None:
+    def _handle_login(self, session: Session, message: dict) -> None:
         if session.nick is not None:
-            await self._send_error(session, "ALREADY_LOGGED_IN", "already logged in")
+            self._send_error(session, "ALREADY_LOGGED_IN", "already logged in")
             return
         nick = message["nick"]
         if nick in self._nicks:
-            await self._send_error(session, "NICK_TAKEN", "nickname already in use")
+            self._send_error(session, "NICK_TAKEN", "nickname already in use")
             return
         session.nick = nick
         self._nicks[nick] = session
-        await self._send(session, {"type": "ok", "ref": "login"})
+        self._send(session, {"type": "ok", "ref": "login"})
 
-    async def _handle_join(self, session: Session, message: dict) -> None:
+    def _handle_join(self, session: Session, message: dict) -> None:
         room = message["room"]
         if room in session.rooms:
-            await self._send_error(session, "ALREADY_IN_ROOM", "already in that room")
+            self._send_error(session, "ALREADY_IN_ROOM", "already in that room")
             return
         session.rooms.add(room)
         self._rooms.setdefault(room, set()).add(session)
-        await self._send(session, {"type": "ok", "ref": "join"})
+        self._send(session, {"type": "ok", "ref": "join"})
+        self._broadcast(room, self._room_event("join", room, session), exclude=session)
 
-    async def _handle_leave(self, session: Session, message: dict) -> None:
+    def _handle_leave(self, session: Session, message: dict) -> None:
         room = message["room"]
         if room not in session.rooms:
-            await self._send_error(session, "NOT_IN_ROOM", "not in that room")
+            self._send_error(session, "NOT_IN_ROOM", "not in that room")
             return
         self._remove_from_room(session, room)
-        await self._send(session, {"type": "ok", "ref": "leave"})
+        self._send(session, {"type": "ok", "ref": "leave"})
+        self._broadcast(room, self._room_event("leave", room, session), exclude=session)
+
+    def _handle_msg(self, session: Session, message: dict) -> None:
+        room = message["room"]
+        if room not in session.rooms:
+            self._send_error(session, "NOT_IN_ROOM", "not in that room")
+            return
+        self._send(session, {"type": "ok", "ref": "msg"})
+        self._broadcast(
+            room,
+            {
+                "type": "msg",
+                "room": room,
+                "from": session.nick,
+                "text": message["text"],
+                "ts": int(time.time()),
+            },
+            exclude=session,
+        )
+
+    # --- state helpers ---
 
     def _remove_from_room(self, session: Session, room: str) -> None:
         session.rooms.discard(room)
@@ -133,13 +165,32 @@ class ChatServer:
     def _cleanup(self, session: Session) -> None:
         for room in list(session.rooms):
             self._remove_from_room(session, room)
+            self._broadcast(room, self._room_event("leave", room, session), exclude=session)
         if session.nick is not None and self._nicks.get(session.nick) is session:
             del self._nicks[session.nick]
         self._sessions.discard(session)
 
-    async def _send_error(self, session: Session, code: str, message: str) -> None:
-        await self._send(session, {"type": "error", "code": code, "message": message})
+    # --- sending ---
 
-    async def _send(self, session: Session, message: dict) -> None:
+    @staticmethod
+    def _room_event(kind: str, room: str, session: Session) -> dict:
+        return {"type": "event", "kind": kind, "room": room, "nick": session.nick}
+
+    def _broadcast(self, room: str, message: dict, exclude: Session | None = None) -> None:
+        for member in list(self._rooms.get(room, set())):
+            if member is not exclude:
+                self._send(member, message)
+
+    def _send(self, session: Session, message: dict) -> None:
+        """Hand a message to the socket without waiting. Slow clients are disconnected."""
+        transport = session.writer.transport
+        if transport.is_closing():
+            return
+        if transport.get_write_buffer_size() > MAX_WRITE_BUFFER:
+            logger.warning("dropping slow client: %s", session.nick)
+            transport.abort()
+            return
         session.writer.write(encode(message))
-        await session.writer.drain()
+
+    def _send_error(self, session: Session, code: str, message: str) -> None:
+        self._send(session, {"type": "error", "code": code, "message": message})
