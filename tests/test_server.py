@@ -4,6 +4,9 @@ import json
 
 from common.protocol import encode
 from server.server import ChatServer
+from unittest.mock import MagicMock
+from server.server import MAX_WRITE_BUFFER, ChatServer
+from server.session import Session
 
 @pytest.fixture
 async def server():
@@ -220,3 +223,126 @@ async def test_disconnect_removes_client_from_all_rooms(server, connect):
     writer_a.close()
     await wait_until(lambda: server.room_members("general") == {"bob"})
     assert server.room_members("other") == set()
+
+async def join_room(connect, nick, room="general"):
+    reader, writer = await connect()
+    await login(reader, writer, nick)
+    await join(reader, writer, room)
+    return reader, writer
+
+
+# --- join/leave events (FR-4) ---
+
+
+async def test_join_event_is_sent_to_other_members(server, connect):
+    reader_a, _ = await join_room(connect, "alice")
+    await join_room(connect, "bob")
+    event = await read_json(reader_a)
+    assert event == {"type": "event", "kind": "join", "room": "general", "nick": "bob"}
+
+
+async def test_leave_event_is_sent_to_remaining_members(server, connect):
+    reader_a, _ = await join_room(connect, "alice")
+    reader_b, writer_b = await join_room(connect, "bob")
+    await read_json(reader_a)  # bob's join event
+
+    reply = await request(reader_b, writer_b, {"type": "leave", "room": "general"})
+    assert reply == {"type": "ok", "ref": "leave"}
+    event = await read_json(reader_a)
+    assert event == {"type": "event", "kind": "leave", "room": "general", "nick": "bob"}
+
+
+async def test_disconnect_sends_leave_event(server, connect):
+    reader_a, _ = await join_room(connect, "alice")
+    _, writer_b = await join_room(connect, "bob")
+    await read_json(reader_a)  # bob's join event
+
+    writer_b.close()
+    event = await read_json(reader_a)
+    assert event["kind"] == "leave"
+    assert event["nick"] == "bob"
+
+
+# --- broadcast (FR-3) ---
+
+
+async def test_message_is_broadcast_to_other_members(server, connect):
+    reader_a, writer_a = await join_room(connect, "alice")
+    reader_b, _ = await join_room(connect, "bob")
+    reader_c, _ = await join_room(connect, "carol")
+    await read_json(reader_a)  # bob joined
+    await read_json(reader_a)  # carol joined
+    await read_json(reader_b)  # carol joined
+
+    reply = await request(
+        reader_a, writer_a, {"type": "msg", "room": "general", "text": "hello"}
+    )
+    assert reply == {"type": "ok", "ref": "msg"}
+
+    for reader in (reader_b, reader_c):
+        msg = await read_json(reader)
+        assert msg["type"] == "msg"
+        assert msg["room"] == "general"
+        assert msg["from"] == "alice"
+        assert msg["text"] == "hello"
+        assert isinstance(msg["ts"], int)
+
+    # the sender does not receive its own message back
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(reader_a.readline(), timeout=0.1)
+
+
+async def test_message_is_not_sent_to_other_rooms(server, connect):
+    reader_a, writer_a = await join_room(connect, "alice", "room-a")
+    reader_b, _ = await join_room(connect, "bob", "room-a")
+    reader_c, _ = await join_room(connect, "carol", "room-b")
+    await read_json(reader_a)  # bob joined room-a
+
+    await request(reader_a, writer_a, {"type": "msg", "room": "room-a", "text": "hi"})
+    assert (await read_json(reader_b))["text"] == "hi"
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(reader_c.readline(), timeout=0.1)
+
+
+async def test_msg_to_room_not_joined_is_rejected(server, connect):
+    reader, writer = await connect()
+    await login(reader, writer, "alice")
+    reply = await request(
+        reader, writer, {"type": "msg", "room": "general", "text": "hi"}
+    )
+    assert reply["code"] == "NOT_IN_ROOM"
+
+
+# --- robustness (NFR-3) ---
+
+
+async def test_broadcast_survives_abnormal_disconnect(server, connect):
+    reader_a, writer_a = await join_room(connect, "alice")
+    _, writer_b = await join_room(connect, "bob")
+    reader_c, _ = await join_room(connect, "carol")
+    await read_json(reader_a)  # bob joined
+    await read_json(reader_a)  # carol joined
+
+    writer_b.transport.abort()  # bob crashes without a clean close
+    await wait_until(lambda: server.room_members("general") == {"alice", "carol"})
+    assert (await read_json(reader_a))["kind"] == "leave"
+    assert (await read_json(reader_c))["kind"] == "leave"
+
+    reply = await request(
+        reader_a, writer_a, {"type": "msg", "room": "general", "text": "still here"}
+    )
+    assert reply["type"] == "ok"
+    assert (await read_json(reader_c))["text"] == "still here"
+
+
+def test_slow_client_is_dropped():
+    srv = ChatServer()
+    writer = MagicMock()
+    writer.transport.is_closing.return_value = False
+    writer.transport.get_write_buffer_size.return_value = MAX_WRITE_BUFFER + 1
+    session = Session(writer)
+
+    srv._send(session, {"type": "ok", "ref": "msg"})
+
+    writer.transport.abort.assert_called_once()
+    writer.write.assert_not_called()
