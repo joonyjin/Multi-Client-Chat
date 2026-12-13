@@ -20,6 +20,12 @@ class ProtocolError(Exception):
         self.fatal = fatal
 
 
+def too_large_error() -> ProtocolError:
+    return ProtocolError(
+        "MESSAGE_TOO_LARGE", f"message exceeds {MAX_MESSAGE_SIZE} bytes", fatal=True
+    )
+
+
 def _valid_nick(value) -> bool:
     return isinstance(value, str) and _NICK_RE.fullmatch(value) is not None
 
@@ -45,9 +51,7 @@ _CLIENT_MESSAGES = {
 def decode_line(line: bytes) -> dict:
     """Parse and validate one client line. Raises ProtocolError on any violation."""
     if len(line) > MAX_MESSAGE_SIZE:
-        raise ProtocolError(
-            "MESSAGE_TOO_LARGE", f"message exceeds {MAX_MESSAGE_SIZE} bytes", fatal=True
-        )
+        raise too_large_error()
     try:
         obj = json.loads(line.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):

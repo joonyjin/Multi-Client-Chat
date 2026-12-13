@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 
-from common.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode
+from common.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode, too_large_error
 from server.session import Session
 
 logger = logging.getLogger(__name__)
@@ -63,22 +63,20 @@ class ChatServer:
         logger.info("connected: %s", peer)
         try:
             while True:
-                line = await reader.readline()
-                if not line:  # b"" means the client closed the connection
-                    break
                 try:
-                    message = decode_line(line)
+                    message = await self._read_message(reader)
                 except ProtocolError as err:
-                    await self._send_error(session, err.code, err.message)
+                    self._send_error(session, err.code, err.message)
                     if err.fatal:
                         break
                     continue
-                if message["type"] == "quit":
+                if message is None or message["type"] == "quit":
                     break
-                # login, join, leave, msg are handled in later stories (MCS-4, MCS-3)
                 self._dispatch(session, message)
         except ConnectionError:
             logger.info("connection lost: %s", peer)
+        except Exception:
+            logger.exception("unexpected error, closing connection: %s", peer)
         finally:
             self._cleanup(session)
             writer.close()
@@ -87,6 +85,17 @@ class ChatServer:
             except ConnectionError:
                 pass
             logger.info("disconnected: %s", peer)
+
+    async def _read_message(self, reader: asyncio.StreamReader) -> dict | None:
+        """Read one message. Returns None when the client closed the connection."""
+        try:
+            line = await reader.readline()
+        except ValueError:
+            # The line is longer than the stream limit without a newline.
+            raise too_large_error() from None
+        if not line:
+            return None
+        return decode_line(line)
 
     # --- message handlers (no await inside, so state changes cannot interleave) ---
 
