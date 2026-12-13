@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from common.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode
+from common.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode, too_large_error
 
 
 def line(obj) -> bytes:
@@ -100,3 +100,10 @@ def test_worst_case_message_fits_size_limit():
         "ts": 1764201600,
     }
     assert len(encode(worst)) <= MAX_MESSAGE_SIZE
+
+
+def test_too_large_error_is_fatal():
+    err = too_large_error()
+    assert err.code == "MESSAGE_TOO_LARGE"
+    assert err.fatal is True
+    assert str(MAX_MESSAGE_SIZE) in err.message

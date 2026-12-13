@@ -1,12 +1,13 @@
 import asyncio
-import pytest
 import json
+from unittest.mock import MagicMock
+
+import pytest
 
 from common.protocol import encode
-from server.server import ChatServer
-from unittest.mock import MagicMock
 from server.server import MAX_WRITE_BUFFER, ChatServer
 from server.session import Session
+
 
 @pytest.fixture
 async def server():
@@ -39,6 +40,7 @@ async def wait_until(predicate, timeout=2.0):
             raise AssertionError("condition not met in time")
         await asyncio.sleep(0.01)
 
+
 async def test_accepts_multiple_connections(server, connect):
     for _ in range(3):
         await connect()
@@ -50,6 +52,7 @@ async def test_client_disconnect_is_cleaned_up(server, connect):
     await wait_until(lambda: server.connection_count == 1)
     writer.close()
     await wait_until(lambda: server.connection_count == 0)
+
 
 async def read_json(reader):
     line = await asyncio.wait_for(reader.readline(), timeout=2)
@@ -104,6 +107,7 @@ async def test_abnormal_disconnect_does_not_affect_others(server, connect):
     writer_b.write(encode({"type": "dance"}))
     await writer_b.drain()
     assert (await read_json(reader_b))["code"] == "UNKNOWN_TYPE"
+
 
 async def request(reader, writer, message):
     writer.write(encode(message))
@@ -224,6 +228,7 @@ async def test_disconnect_removes_client_from_all_rooms(server, connect):
     await wait_until(lambda: server.room_members("general") == {"bob"})
     assert server.room_members("other") == set()
 
+
 async def join_room(connect, nick, room="general"):
     reader, writer = await connect()
     await login(reader, writer, nick)
@@ -274,9 +279,7 @@ async def test_message_is_broadcast_to_other_members(server, connect):
     await read_json(reader_a)  # carol joined
     await read_json(reader_b)  # carol joined
 
-    reply = await request(
-        reader_a, writer_a, {"type": "msg", "room": "general", "text": "hello"}
-    )
+    reply = await request(reader_a, writer_a, {"type": "msg", "room": "general", "text": "hello"})
     assert reply == {"type": "ok", "ref": "msg"}
 
     for reader in (reader_b, reader_c):
@@ -307,9 +310,7 @@ async def test_message_is_not_sent_to_other_rooms(server, connect):
 async def test_msg_to_room_not_joined_is_rejected(server, connect):
     reader, writer = await connect()
     await login(reader, writer, "alice")
-    reply = await request(
-        reader, writer, {"type": "msg", "room": "general", "text": "hi"}
-    )
+    reply = await request(reader, writer, {"type": "msg", "room": "general", "text": "hi"})
     assert reply["code"] == "NOT_IN_ROOM"
 
 
@@ -346,3 +347,55 @@ def test_slow_client_is_dropped():
 
     writer.transport.abort.assert_called_once()
     writer.write.assert_not_called()
+
+
+# --- error handling (FR-5, NFR-3) ---
+
+
+async def test_oversized_line_is_rejected_and_connection_closed(server, connect):
+    reader, writer = await connect()
+    writer.write(b"x" * 10_000 + b"\n")
+    await writer.drain()
+    reply = await read_json(reader)
+    assert reply["code"] == "MESSAGE_TOO_LARGE"
+    assert await asyncio.wait_for(reader.read(), timeout=2) == b""
+    await wait_until(lambda: server.connection_count == 0)
+
+
+async def test_line_without_newline_does_not_affect_other_clients(server, connect):
+    reader_a, writer_a = await connect()
+    reader_b, writer_b = await connect()
+    writer_a.write(b"x" * 10_000)  # no newline at all
+    await writer_a.drain()
+    assert (await read_json(reader_a))["code"] == "MESSAGE_TOO_LARGE"
+    await login(reader_b, writer_b, "bob")
+
+
+async def test_invalid_field_is_non_fatal(server, connect):
+    reader, writer = await connect()
+    reply = await request(reader, writer, {"type": "login", "nick": "ab"})
+    assert reply["code"] == "INVALID_FIELD"
+    await login(reader, writer, "alice")  # the connection is still usable
+
+
+async def test_unexpected_error_only_closes_that_connection(server, connect, monkeypatch):
+    reader_a, writer_a = await connect()
+    reader_b, writer_b = await connect()
+    await login(reader_a, writer_a, "alice")
+    await login(reader_b, writer_b, "bob")
+
+    original_dispatch = server._dispatch
+
+    def faulty_dispatch(session, message):
+        if session.nick == "alice":
+            raise RuntimeError("simulated bug")
+        original_dispatch(session, message)
+
+    monkeypatch.setattr(server, "_dispatch", faulty_dispatch)
+
+    writer_a.write(encode({"type": "join", "room": "general"}))
+    await writer_a.drain()
+    assert await asyncio.wait_for(reader_a.read(), timeout=2) == b""
+    await wait_until(lambda: server.connection_count == 1)
+
+    await join(reader_b, writer_b, "general")  # bob is unaffected
