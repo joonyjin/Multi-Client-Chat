@@ -9,9 +9,6 @@ MAX_TEXT_LENGTH = 1000
 _NICK_RE = re.compile(r"[A-Za-z0-9]{3,16}")
 _ROOM_RE = re.compile(r"[a-z0-9-]{1,32}")
 
-_REFS = ("login", "join", "leave", "msg")
-_EVENT_KINDS = ("join", "leave")
-
 
 class ProtocolError(Exception):
     """A protocol violation. `fatal` errors close the connection."""
@@ -29,9 +26,6 @@ def too_large_error() -> ProtocolError:
     )
 
 
-# --- field validators: each takes any value and returns True if it is acceptable ---
-
-
 def _valid_nick(value) -> bool:
     return isinstance(value, str) and _NICK_RE.fullmatch(value) is not None
 
@@ -44,25 +38,7 @@ def _valid_text(value) -> bool:
     return isinstance(value, str) and 1 <= len(value) <= MAX_TEXT_LENGTH
 
 
-def _valid_str(value) -> bool:
-    return isinstance(value, str) and value != ""
-
-
-def _valid_ref(value) -> bool:
-    return isinstance(value, str) and value in _REFS
-
-
-def _valid_kind(value) -> bool:
-    return isinstance(value, str) and value in _EVENT_KINDS
-
-
-def _valid_timestamp(value) -> bool:
-    # bool is a subclass of int in Python, so True would pass isinstance(value, int)
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-# --- message tables: message type -> required fields and their validators ---
-
+# Client-to-server message types and the fields each one requires.
 _CLIENT_MESSAGES = {
     "login": {"nick": _valid_nick},
     "join": {"room": _valid_room},
@@ -71,24 +47,11 @@ _CLIENT_MESSAGES = {
     "quit": {},
 }
 
-_SERVER_MESSAGES = {
-    "ok": {"ref": _valid_ref},
-    "error": {"code": _valid_str, "message": _valid_str},
-    "msg": {
-        "room": _valid_room,
-        "from": _valid_nick,
-        "text": _valid_text,
-        "ts": _valid_timestamp,
-    },
-    "event": {"kind": _valid_kind, "room": _valid_room, "nick": _valid_nick},
-}
 
-
-def _decode(line: bytes, messages: dict) -> dict:
-    """Parse one line and validate it against a message table."""
+def decode_line(line: bytes) -> dict:
+    """Parse and validate one client line. Raises ProtocolError on any violation."""
     if len(line) > MAX_MESSAGE_SIZE:
         raise too_large_error()
-
     try:
         obj = json.loads(line.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -98,24 +61,13 @@ def _decode(line: bytes, messages: dict) -> dict:
         raise ProtocolError("INVALID_JSON", "message must be a JSON object", fatal=True)
 
     msg_type = obj.get("type")
-    if not isinstance(msg_type, str) or msg_type not in messages:
+    if not isinstance(msg_type, str) or msg_type not in _CLIENT_MESSAGES:
         raise ProtocolError("UNKNOWN_TYPE", "missing or unsupported message type")
 
-    for field, is_valid in messages[msg_type].items():
+    for field, is_valid in _CLIENT_MESSAGES[msg_type].items():
         if field not in obj or not is_valid(obj[field]):
             raise ProtocolError("INVALID_FIELD", f"invalid or missing field: {field}")
-
     return obj
-
-
-def decode_line(line: bytes) -> dict:
-    """Decode and validate one client-to-server line. Raises ProtocolError."""
-    return _decode(line, _CLIENT_MESSAGES)
-
-
-def decode_server_line(line: bytes) -> dict:
-    """Decode and validate one server-to-client line. Raises ProtocolError."""
-    return _decode(line, _SERVER_MESSAGES)
 
 
 def encode(message: dict) -> bytes:
