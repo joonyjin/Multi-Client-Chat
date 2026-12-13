@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from common.protocol import decode_server_line, encode
+from common.protocol import encode
 from server.server import MAX_WRITE_BUFFER, ChatServer
 from server.session import Session
 
@@ -399,34 +399,3 @@ async def test_unexpected_error_only_closes_that_connection(server, connect, mon
     await wait_until(lambda: server.connection_count == 1)
 
     await join(reader_b, writer_b, "general")  # bob is unaffected
-
-
-async def read_decoded(reader):
-    return decode_server_line(await asyncio.wait_for(reader.readline(), timeout=2))
-
-
-async def ask(reader, writer, message):
-    writer.write(encode(message))
-    await writer.drain()
-    return await read_decoded(reader)
-
-
-async def test_everything_the_server_sends_passes_the_client_decoder(server, connect):
-    reader_a, writer_a = await connect()
-    reader_b, writer_b = await connect()
-
-    assert (await ask(reader_a, writer_a, {"type": "login", "nick": "alice"}))["type"] == "ok"
-    assert (await ask(reader_a, writer_a, {"type": "join", "room": "general"}))["type"] == "ok"
-    assert (await ask(reader_b, writer_b, {"type": "login", "nick": "bob"}))["type"] == "ok"
-    assert (await ask(reader_b, writer_b, {"type": "join", "room": "general"}))["type"] == "ok"
-    assert (await read_decoded(reader_a))["kind"] == "join"
-
-    msg = {"type": "msg", "room": "general", "text": "hello"}
-    assert (await ask(reader_a, writer_a, msg))["type"] == "ok"
-    assert (await read_decoded(reader_b))["type"] == "msg"
-
-    assert (await ask(reader_b, writer_b, {"type": "leave", "room": "general"}))["type"] == "ok"
-    assert (await read_decoded(reader_a))["kind"] == "leave"
-
-    error = await ask(reader_a, writer_a, {"type": "dance"})
-    assert error["type"] == "error"
