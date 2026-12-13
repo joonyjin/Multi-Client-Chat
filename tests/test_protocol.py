@@ -2,7 +2,14 @@ import json
 
 import pytest
 
-from common.protocol import MAX_MESSAGE_SIZE, ProtocolError, decode_line, encode, too_large_error
+from common.protocol import (
+    MAX_MESSAGE_SIZE,
+    ProtocolError,
+    decode_line,
+    decode_server_line,
+    encode,
+    too_large_error,
+)
 
 
 def line(obj) -> bytes:
@@ -107,3 +114,72 @@ def test_too_large_error_is_fatal():
     assert err.code == "MESSAGE_TOO_LARGE"
     assert err.fatal is True
     assert str(MAX_MESSAGE_SIZE) in err.message
+
+
+# --- server-to-client messages ---
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"type": "ok", "ref": "login"},
+        {"type": "ok", "ref": "msg"},
+        {"type": "error", "code": "NICK_TAKEN", "message": "nickname already in use"},
+        {"type": "msg", "room": "general", "from": "alice", "text": "hello", "ts": 1764201600},
+        {"type": "event", "kind": "join", "room": "general", "nick": "bob"},
+        {"type": "event", "kind": "leave", "room": "general", "nick": "bob"},
+    ],
+)
+def test_decode_server_messages(message):
+    assert decode_server_line(encode(message)) == message
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [
+        {"type": "ok"},
+        {"type": "ok", "ref": "dance"},
+        {"type": "error", "code": "NICK_TAKEN"},
+        {"type": "error", "message": "something"},
+        {"type": "msg", "room": "general", "from": "alice", "text": "hi"},
+        {"type": "msg", "room": "general", "from": "alice", "text": "hi", "ts": "now"},
+        {"type": "msg", "room": "general", "from": "alice", "text": "hi", "ts": True},
+        {"type": "msg", "room": "General", "from": "alice", "text": "hi", "ts": 1},
+        {"type": "event", "kind": "kick", "room": "general", "nick": "bob"},
+        {"type": "event", "kind": "join", "room": "general"},
+    ],
+)
+def test_invalid_server_message_fields(obj):
+    with pytest.raises(ProtocolError) as exc:
+        decode_server_line(line(obj))
+    assert exc.value.code == "INVALID_FIELD"
+    assert exc.value.fatal is False
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [{}, {"type": "dance"}, {"type": "login", "nick": "alice"}, {"type": "quit"}],
+)
+def test_server_decoder_rejects_client_message_types(obj):
+    with pytest.raises(ProtocolError) as exc:
+        decode_server_line(line(obj))
+    assert exc.value.code == "UNKNOWN_TYPE"
+
+
+def test_client_decoder_rejects_server_message_types():
+    with pytest.raises(ProtocolError) as exc:
+        decode_line(line({"type": "ok", "ref": "login"}))
+    assert exc.value.code == "UNKNOWN_TYPE"
+
+
+def test_server_decoder_invalid_json_is_fatal():
+    with pytest.raises(ProtocolError) as exc:
+        decode_server_line(b"not json\n")
+    assert exc.value.code == "INVALID_JSON"
+    assert exc.value.fatal is True
+
+
+def test_server_decoder_too_large_is_fatal():
+    with pytest.raises(ProtocolError) as exc:
+        decode_server_line(b"x" * MAX_MESSAGE_SIZE + b"\n")
+    assert exc.value.code == "MESSAGE_TOO_LARGE"
