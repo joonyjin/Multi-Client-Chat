@@ -1,0 +1,15 @@
+services:
+  server:
+    build: .
+    ports:
+      - "9000:9000"
+    environment:
+      CHAT_HOST: "0.0.0.0"
+      CHAT_POST: "9000"
+      CHAT_LOG_LEVEL: "INFO"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 9000), 2); s.close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
