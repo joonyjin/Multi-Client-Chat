@@ -1,5 +1,4 @@
 """Asyncio TCP server: accepts connections and tracks connected clients."""
-import os
 
 import asyncio
 import logging
